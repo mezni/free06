@@ -56,10 +56,7 @@ class BaselineAnthropicClient:
 
     def classify_baseline(self, ticket: TicketIn) -> BaselineLLMResponse:
         user_payload = (
-            "<ticket_data>\n"
-            f"subject: {ticket.subject}\n"
-            f"body: {ticket.body}\n"
-            "</ticket_data>"
+            f"<ticket_data>\nsubject: {ticket.subject}\nbody: {ticket.body}\n</ticket_data>"
         )
         started = time.perf_counter()
         try:
