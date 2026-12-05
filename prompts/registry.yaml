@@ -1,0 +1,12 @@
+schema_version: "1.0"
+prompt_family: "classify"
+active: "v1.0.0"
+rollback: "v1.0.0"
+canary:
+  version: null
+  traffic_percentage: 0
+  max_fallback_rate: 0.05
+  max_disagreement_rate: 0.15
+shadow:
+  version: null
+  sample_rate: 0.0
