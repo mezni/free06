@@ -170,14 +170,24 @@ def get_current_principal(
     if verifier is None:
         raise HTTPException(status_code=500, detail="Token verifier not configured.")
 
-    token = _extract_bearer_token(authorization)
     try:
+        token = _extract_bearer_token(authorization)
         principal = verifier.verify(token)
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     request.state.principal = principal
     return principal
+
+
+def get_optional_principal(
+    request: Request,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> Principal | None:
+    """Dependency that authenticates when a bearer token is supplied, else returns None."""
+    if not authorization:
+        return None
+    return get_current_principal(request, authorization)
 
 
 def require_roles(*allowed_roles: str):

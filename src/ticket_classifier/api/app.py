@@ -3,14 +3,13 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import JSONResponse
 
-from ticket_classifier.api.admin_routes import admin_router
 from ticket_classifier.api.admin_routes import admin_router
 from ticket_classifier.api.idempotency import (
     IdempotencyConflictError,
@@ -19,17 +18,21 @@ from ticket_classifier.api.idempotency import (
     IdempotencyPayloadMismatchError,
     InMemoryIdempotencyStore,
 )
-from ticket_classifier.auth import HS256OIDCVerifier
-from ticket_classifier.auth import HS256OIDCVerifier
+from ticket_classifier.auth import (
+    HS256OIDCVerifier,
+    Principal,
+    TokenVerifier,
+    get_optional_principal,
+    resolve_scoped_tenant_id,
+)
 from ticket_classifier.cache import (
     CacheKeyComponents,
     ClassificationCacheService,
     InMemoryCompositeCache,
 )
 from ticket_classifier.llm.client import AnthropicToolClient, LLMClassificationResponse
-from ticket_classifier.llm.tools import TOOL_SCHEMA_HASH
 from ticket_classifier.memory import InMemoryTicketStore, MemoryContext, TicketMemoryService
-from ticket_classifier.policy import POLICY_VERSION, PolicyEngine
+from ticket_classifier.policy import PolicyEngine
 from ticket_classifier.preprocess.pipeline import preprocess_ticket
 from ticket_classifier.prompts.manager import PromptManager
 from ticket_classifier.resilience import (
@@ -37,7 +40,7 @@ from ticket_classifier.resilience import (
     StageBudgets,
     build_fallback_with_provenance,
 )
-from ticket_classifier.rules import RULES_VERSION, RulesFastPath
+from ticket_classifier.rules import RulesFastPath
 from ticket_classifier.schemas import (
     SCHEMA_VERSION,
     Classification,
@@ -74,6 +77,9 @@ class ServiceDependencies:
     idempotency_manager: IdempotencyManager
     llm_client: LLMClassifierProtocol | None
     budgets: StageBudgets
+    token_verifier: TokenVerifier = field(
+        default_factory=lambda: HS256OIDCVerifier(signing_secret="dev-oidc-signing-secret")
+    )
 
 
 def _build_default_dependencies() -> ServiceDependencies:
@@ -112,6 +118,11 @@ def _build_default_dependencies() -> ServiceDependencies:
         idempotency_manager=idempotency_manager,
         llm_client=llm_client,
         budgets=budgets,
+        token_verifier=HS256OIDCVerifier(
+            signing_secret=os.getenv("OIDC_SIGNING_SECRET", "dev-oidc-signing-secret"),
+            expected_issuer=os.getenv("OIDC_EXPECTED_ISSUER") or None,
+            expected_audience=os.getenv("OIDC_EXPECTED_AUDIENCE") or None,
+        ),
     )
 
 
@@ -141,12 +152,18 @@ def create_app(deps: ServiceDependencies | None = None) -> FastAPI:
     async def classify_ticket(
         ticket: TicketIn,
         response: Response,
+        principal: Principal | None = Depends(get_optional_principal),
         x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
         x_customer_id: str | None = Header(default=None, alias="X-Customer-Id"),
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> Classification | JSONResponse:
         budget = DeadlineBudget(state_deps.budgets)
-        tenant_id = (x_tenant_id or ticket.tenant_id or "default").strip() or "default"
+        requested_tenant = (x_tenant_id or "").strip() or None
+        if principal is not None:
+            # Authenticated callers are bound to their token's tenant scope.
+            tenant_id = resolve_scoped_tenant_id(principal, requested_tenant)
+        else:
+            tenant_id = requested_tenant or "default"
         customer_id = x_customer_id or ticket.customer_id
         active_prompt = state_deps.prompt_manager.get_active()
         model_version = (
@@ -326,29 +343,3 @@ def create_app(deps: ServiceDependencies | None = None) -> FastAPI:
 
 
 app = create_app()
-
-
-class ServiceDependencies:
-    def __init__(
-        self,
-        prompt_manager: PromptManager | None = None,
-        rules_engine: RulesFastPath | None = None,
-        memory_service: TicketMemoryService | None = None,
-        cache_service: ClassificationCacheService | None = None,
-        policy_engine: PolicyEngine | None = None,
-        idempotency_manager: IdempotencyManager | None = None,
-        llm_client: LLMClassifierProtocol | None = None,
-        budgets: StageBudgets | None = None,
-        token_verifier: TokenVerifier | None = HS256OIDCVerifier(
-            signing_secret="dev-oidc-signing-secret"
-        ),
-    ):
-        self.prompt_manager = prompt_manager
-        self.rules_engine = rules_engine
-        self.memory_service = memory_service
-        self.cache_service = cache_service
-        self.policy_engine = policy_engine
-        self.idempotency_manager = idempotency_manager
-        self.llm_client = llm_client
-        self.budgets = budgets
-        self.token_verifier = token_verifier
