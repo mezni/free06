@@ -4,7 +4,7 @@ A multi-tenant support ticket classification system built with FastAPI, Anthropi
 
 ## Overview
 
-The system separates thin presentation clients (user_app and admin_app Streamlit interfaces) from a single stateless FastAPI service that owns authentication, RBAC, tenant scoping, idempotency, classification orchestration, and persistence.
+The system separates thin presentation clients (a user Streamlit app and a multi-page admin Streamlit suite) from a single stateless FastAPI service that owns authentication, RBAC, tenant scoping, idempotency, classification orchestration, and persistence. A shared Python client SDK (`client_sdk.py`) is the only transport the UI layer uses.
 
 ### Key Features
 
@@ -12,11 +12,15 @@ The system separates thin presentation clients (user_app and admin_app Streamlit
 - **Priority Levels**: urgent, high, normal, low with clear criteria
 - **Latency Budget**: 1.8s hard deadline with per-stage budgets (gateway 30ms, preprocess 20ms, rules 10ms, memory 50ms cap, cache 10ms, LLM 1.2s, policy 10ms, DB 10ms)
 - **Idempotency**: Strict (tenant_id, Idempotency-Key) binding with 24h window and permanent payload hash binding
-- **Tenant Isolation**: Structural enforcement via shared `tenancy.py` helper across DB, cache, memory, and admin endpoints
-- **Two Separate Admin/User Apps**: Defense-in-depth isolation with distinct OIDC/SSO configurations
-- **Shadow & Canary Evaluation**: Bounded async queueing with automatic drop and auto-revert
+- **Tenant Isolation**: Structural enforcement via tenant-scoped repository and cache/memory keys across DB, cache, memory, and admin endpoints
+- **Separate UI Surfaces**: User app plus an admin suite (review queue, monitoring, ops/memory, prompts & evals) behind a dedicated admin gateway
+- **Shared Client SDK**: Typed request/response envelopes, error taxonomy (auth, conflict, validation, timeout, server), and admin helpers
+- **Shadow & Canary Rollout**: Deterministic ticket hashing, shadow comparisons, live promotion, and instant rollback without redeploy (`rollout.py`)
+- **Memory Stores**: Tenant-scoped thread, customer, and approved-correction memory with bounded retrieval
+- **Retention & Erasure**: Time-based retention jobs and end-to-end DSAR erasure across DB, cache, and memory with verification (`retention_erasure.py`)
 - **PII Redaction**: Deterministic preprocessing (order ID protection, Luhn card check, PII redaction, language detection)
 - **Forced Tool Use**: Anthropic SDK calls with Pydantic v2 schema validation
+- **Observability**: Request telemetry, per-tenant metrics, cost/latency summaries (`observability.py`)
 
 ## Documentation Structure
 
@@ -90,7 +94,7 @@ This project includes the following documentation categories:
 - **End User / Browser → Reverse Proxy / API Gateway**: Untrusted external input; TLS, rate limiting, OIDC/SSO token validation, network-level access restrictions on /admin routes
 - **Streamlit Clients → FastAPI Backend**: Treated as untrusted thin presentation layers; FastAPI re-validates JWT/OIDC claims, RBAC roles, tenant_id, and Idempotency-Key on every request
 - **Classification Pipeline → Anthropic LLM API**: External third-party subprocessor; only preprocessed, PII-redacted text crosses boundary; tool outputs validated strictly against Pydantic v2 schemas
-- **Tenant Boundary (tenant_id)**: Logical multi-tenant boundary via shared tenancy.py helper across DB, cache, memory, and admin endpoints
+- **Tenant Boundary (tenant_id)**: Logical multi-tenant boundary enforced by tenant-scoped repository queries and tenant-prefixed cache/memory keys across DB, cache, memory, and admin endpoints
 
 ### Idempotency State Machine
 
@@ -139,7 +143,7 @@ in_progress + concurrent same payload: unchanged, 409 + Retry-After.
 | Threat | Mitigation |
 |---|---|
 | T-01: Prompt Injection | Ticket text and memory as delimited data blocks; enforce tool_choice with Pydantic v2 schema; deterministic policy after LLM output |
-| T-02: Cross-Tenant Leakage | Route all store operations through tenancy.py; embed tenant_id in Redis cache keys; reject store methods lacking tenant argument |
+| T-02: Cross-Tenant Leakage | Route all store operations through tenant-scoped repository methods; embed tenant_id in Redis/cache keys; reject store methods lacking tenant argument |
 | T-03: Memory Poisoning | Feedback enters pending queue only; promotion to approved memory requires admin audit; tenant-scoped, token-budgeted retrieval with 50ms fail-open |
 | T-04: Admin Privilege Takeover | Separate admin_app container behind SSO + network ACLs; server-side RBAC on every /admin/* route; log all admin mutations |
 | T-05: PII Exposure | Deterministic preprocessing before LLM/cache/logging; structured JSON logger strips raw fields; masked by default in Admin UI |
@@ -205,16 +209,18 @@ All raw unredacted text is never sent to the LLM provider, never used in Redis c
 
 ### Deployment
 
-- **5 services**: postgres, redis, api, user_app, admin_app
-- **Environment variables**: DB_URL, CACHE_BACKEND, REDIS_URL, ANTHROPIC_API_KEY, OIDC_*, REQUEST_DEADLINE_MS=1800, LLM_TIMEOUT_MS=1200, MEMORY_TIMEOUT_MS=50, IDEMPOTENCY_LEASE_SECONDS=30, IDEMPOTENCY_TTL_HOURS=24
-- **Alembic migrations**: db/migrations/ for PostgreSQL schema evolution
+- **5 services**: postgres, api, user-ui, admin-ui, admin-gateway (nginx reverse proxy with an isolated admin network)
+- **Docker targets**: `api`, `user-ui`, `admin-ui` multi-stage targets in the root `Dockerfile`
+- **Environment variables**: `DATABASE_URL`, `TICKET_API_URL`, `ANTHROPIC_API_KEY`, `OIDC_SIGNING_SECRET`, `OIDC_EXPECTED_ISSUER`/`OIDC_EXPECTED_AUDIENCE` (optional), `TOTAL_DEADLINE_MS=1800`, `LLM_TIMEOUT_MS=1200`, `MEMORY_TIMEOUT_MS=50`, `ADMIN_BIND_IP`, `ADMIN_SSO_REQUIRED`
+- **Cache**: in-memory composite cache by default; `CACHE_BACKEND`/`REDIS_URL` select a Redis-backed deployment
+- **Alembic migrations**: `alembic/versions/` for PostgreSQL schema evolution
 
 ### Release & Rollback
 
 - **Eval gate**: `--compare vA vB` against golden/dev sets before promotion
 - **Canary rollout**: Deterministic ticket_id hashing, auto-revert on threshold breach
-- **Fast rollback**: One-line revert in prompts/registry.yaml or via 3_prompt_manager.py
-- **Policy rollback**: Excluded from Redis cache key; new/cached requests immediately pick up rolled-back thresholds
+- **Fast rollback**: One-line revert in prompts/registry.yaml or via the admin prompts & evals UI
+- **Policy rollback**: Excluded from the composite cache key; new/cached requests immediately pick up rolled-back thresholds
 
 ### Cost Model per 1,000 Tickets
 
@@ -227,85 +233,79 @@ $$\text{Cost}_{1000} = 1000 \times \Big( r_{\text{rules}} \cdot c_{\text{rules}}
 
 ## Getting Started
 
-1. **Install dependencies**: `uv sync` or `pip install -e ".[dev]"`
-2. **Configure environment**: Copy `.env.example` and fill in secrets (ANTHROPIC_API_KEY, OIDC credentials, DB_URL, etc.)
-3. **Run database migrations**: `uv run alembic upgrade head` against your DB_URL
-4. **Start services**: `uv run docker-compose up -d` (or individual services)
-5. **Verify health**: `curl http://localhost:8000/health` (should return 200) and `curl http://localhost:8000/ready` (should return 200)
-6. **Access apps**: user_app at http://localhost:8501, admin_app at http://localhost:8502
+1. **Install dependencies**: `make sync` (runs `uv sync --group dev`), or `pip install -e ".[dev]"`
+2. **Configure environment**: `cp .env.example .env` and fill in secrets (`ANTHROPIC_API_KEY`, `POSTGRES_PASSWORD`, `OIDC_SIGNING_SECRET`, etc.)
+3. **Run database migrations**: `uv run alembic upgrade head` against your `DATABASE_URL`
+4. **Start services**: `make up` (runs `docker compose up -d --build`)
+5. **Verify health**: `curl http://localhost:8000/health` and `curl http://localhost:8000/ready` (both should return 200)
+6. **Access apps**: user UI at http://localhost:8501; admin UI through the nginx gateway at http://localhost:8502 (bound to `ADMIN_BIND_IP`, default `127.0.0.1`)
+
+### Running Tests & Checks
+
+```bash
+make test           # uv run pytest (unit, integration, security, ui)
+make lint           # ruff check + format check
+make eval-holdout   # verify holdout hash and run eval scaffold
+make check          # lint + test + eval-holdout
+```
+
+Test suites live under `tests/unit/`, `tests/integration/`, `tests/security/`, and `tests/ui/`.
+Use `make down` to stop the stack and `make logs` to tail service logs.
 
 ## Project Structure
 
-```
+```text
 ticket-classifier/
 ├── docs/
-│   ├── product/
-│   │   ├── brief.md
-│   │   ├── label-guide.md
-│   │   └── output-contract.md
-│   ├── architecture/
-│   │   ├── overview.md
-│   │   ├── data-model.md
-│   │   ├── idempotency.md
-│   │   └── adr/
-│   │       ├── 0001-forced-tool-use.md
-│   │       ├── 0002-policy-after-cache.md
-│   │       ├── 0003-strict-idempotency-binding.md
-│   │       ├── 0004-memory-fail-open.md
-│   │       ├── 0005-two-separate-apps.md
-│   │       └── 0006-shadow-design.md
-│   ├── security/
-│   │   ├── threat-model.md
-│   │   └── pii-policy.md
-│   ├── ml/
-│   │   ├── eval-plan.md
-│   │   ├── dataset-datasheet.md
-│   │   └── prompt-guide.md
-│   ├── ops/
-│   │   ├── runbook.md
-│   │   ├── slos-alerts.md
-│   │   ├── deployment.md
-│   │   ├── release-rollback.md
-│   │   └── cost-model.md
-│   ├── api/
-│   │   └── guide.md
-│   └── guides/
-│       ├── user-guide.md
-│       ├── reviewer-guide.md
-│       └── admin-guide.md
+│   ├── product/                 # brief, label guide, output contract
+│   ├── architecture/            # overview, data model, idempotency, adr/0001-0006
+│   ├── security/                # threat model, PII policy
+│   ├── ml/                      # eval plan, dataset datasheet, prompt guide, reports/
+│   ├── ops/                     # runbook, SLOs/alerts, deployment, release/rollback, cost
+│   ├── api/guide.md             # API behavior & idempotency guide
+│   └── guides/                  # user, reviewer, admin guides
 ├── src/ticket_classifier/
 │   ├── api/
-│   │   ├── app.py                # FastAPI entry point & create_app()
-│   │   ├── admin_routes.py       # Admin routes (RBAC, policy, tenant scoping)
-│   │   ├── idempotency.py        # Idempotency manager & store
-│   │   └── ...
-│   ├── auth.py                   # OIDC/HS256 token verification
-│   ├── schemas.py                # Pydantic v2 models (SCHEMA_VERSION = "3.2.0")
-│   ├── preprocess/               # PII redaction, order ID protection, language detection
-│   ├── rules.py                  # Deterministic rules fast path
-│   ├── memory.py                 # Memory lookup with 50ms fail-open cap
-│   ├── cache.py                  # Redis composite cache lookup
-│   ├── llm/                      # Anthropic SDK with forced tool use
-│   ├── policy.py                 # Policy layer (confidence thresholds, review rules)
-│   ├── idempotency.py            # Idempotency gate & state machine
-│   ├── resilience.py             # Circuit breakers, stage budgets, fallback strategies
-│   ├── tenancy.py                # Tenant-scoped query helper
-│   └── ...
-├── evals/
-│   ├── golden_set.jsonl
-│   ├── dev_set.jsonl
-│   ├── holdout_set.jsonl
-│   └── run_eval.py
-├── prompts/
-│   ├── registry.yaml
-│   ├── CHANGELOG.md
-│   └── classify/
-│       ├── vX.Y.Z/
-│       │   ├── system.md
-│       │   ├── fewshots.jsonl
-│       │   └── meta.yaml
-├── apps/
-│   ├── user_app/         # Streamlit user interface
-│   └── admin_app/        # Streamlit admin interface
-└── docker-compose.yml
+│   │   ├── app.py               # FastAPI entry point, create_app(), routes
+│   │   ├── admin_routes.py      # Admin routes (RBAC, policy, tenant scoping)
+│   │   └── idempotency.py       # Idempotency manager & store
+│   ├── apps/                    # Streamlit presentation layer
+│   │   ├── user_app.py          # Ticket submission & feedback
+│   │   ├── admin_review_app.py  # Review queue & corrections audit
+│   │   ├── admin_monitoring_app.py
+│   │   ├── admin_ops_app.py     # Memory/delete-on-request operations
+│   │   └── admin_prompts_evals_app.py
+│   ├── db/
+│   │   ├── models.py            # SQLAlchemy ORM models
+│   │   └── repository.py        # Tenant-scoped persistence repository
+│   ├── preprocess/              # cleaning, order IDs, PII redaction, language
+│   ├── llm/                     # Anthropic client & forced-tool schema
+│   ├── prompts/                 # Prompt registry manager & models
+│   ├── auth.py                  # OIDC/HS256 verification, RBAC, tenant scoping
+│   ├── schemas.py               # Pydantic v2 models (SCHEMA_VERSION = "3.2.0")
+│   ├── client_sdk.py            # Shared typed API client for the UIs
+│   ├── rules.py                 # Deterministic rules fast path
+│   ├── memory.py                # Memory lookup with 50ms fail-open cap
+│   ├── memory_stores.py         # Thread / customer memory stores
+│   ├── correction_memory.py     # Approved-correction memory
+│   ├── cache.py                 # Composite cache service & backends
+│   ├── policy.py                # Policy layer (thresholds, review rules)
+│   ├── resilience.py            # Stage budgets, fallbacks
+│   ├── rollout.py               # Shadow/canary rollout controller
+│   ├── retention_erasure.py     # Retention jobs & DSAR erasure verification
+│   ├── observability.py         # Telemetry, metrics, cost summaries
+│   └── security.py              # Security helpers
+├── tests/
+│   ├── unit/                    # Module-level tests
+│   ├── integration/             # API, persistence, retention flows
+│   ├── security/                # RBAC and adversarial regression suites
+│   └── ui/                      # Streamlit page harness/AppTest smoke tests
+├── alembic/versions/            # PostgreSQL migrations
+├── deploy/admin-nginx.conf      # Admin gateway reverse proxy config
+├── evals/                       # golden/dev/holdout sets, thresholds, runner
+├── prompts/                     # registry.yaml + classify/vX.Y.Z prompts
+├── Dockerfile                   # Multi-stage api / user-ui / admin-ui targets
+├── docker-compose.yml           # postgres, api, user-ui, admin-ui, admin-gateway
+├── Makefile                     # sync, lint, test, eval, up/down/logs
+└── pyproject.toml
 ```
