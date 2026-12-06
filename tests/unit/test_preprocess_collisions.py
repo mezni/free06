@@ -98,5 +98,3 @@ class TestPreprocessCollisionMatrix:
             language_hint="es-MX",
         )
         assert preprocess_ticket(hinted).language == "es"
-
-
