@@ -327,6 +327,7 @@ def create_app(deps: ServiceDependencies | None = None) -> FastAPI:
 
 app = create_app()
 
+
 class ServiceDependencies:
     def __init__(
         self,
@@ -338,7 +339,9 @@ class ServiceDependencies:
         idempotency_manager: IdempotencyManager | None = None,
         llm_client: LLMClassifierProtocol | None = None,
         budgets: StageBudgets | None = None,
-        token_verifier: TokenVerifier | None = HS256OIDCVerifier(signing_secret="dev-oidc-signing-secret"),
+        token_verifier: TokenVerifier | None = HS256OIDCVerifier(
+            signing_secret="dev-oidc-signing-secret"
+        ),
     ):
         self.prompt_manager = prompt_manager
         self.rules_engine = rules_engine
