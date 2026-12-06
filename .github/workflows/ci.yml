@@ -8,7 +8,7 @@ on:
 
 jobs:
   check:
-    name: Lint, Unit Tests, and Holdout Integrity
+    name: Lint, Unit Tests, Eval Gate & Holdout Integrity
     runs-on: ubuntu-latest
 
     steps:
@@ -31,6 +31,9 @@ jobs:
 
       - name: Run unit and integration test suite
         run: make test
+
+      - name: Run prompt comparison eval gate (--compare)
+        run: uv run python evals/run_eval.py --compare v1.0.0 v1.0.0 --mock --no-strict-tool-hash
 
       - name: Verify frozen holdout dataset SHA-256
         run: make eval-holdout

@@ -121,7 +121,7 @@ class PromptManager:
                 ensure_ascii=True,
             )
             blocks.append(
-                f"<example index=\"{idx}\">\n"
+                f'<example index="{idx}">\n'
                 f"<ticket_data>\n{example.ticket_text.strip()}\n</ticket_data>\n"
                 f"<expected_tool_output>{serialized_output}</expected_tool_output>\n"
                 "</example>"
