@@ -227,7 +227,7 @@ class TicketClassifierAPIClient:
     ) -> ClassifyResultEnvelope:
         idem_key = request.idempotency_key or str(uuid.uuid4())
         headers: dict[str, str] = {"Idempotency-Key": idem_key}
-        effective_tenant = request.tenant_id or request.ticket.tenant_id or self._default_tenant_id
+        effective_tenant = request.tenant_id or self._default_tenant_id
         if effective_tenant:
             headers["X-Tenant-Id"] = effective_tenant
         if request.customer_id or request.ticket.customer_id:
