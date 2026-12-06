@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from typing import Literal
+SCHEMA_VERSION = "3.2.0"
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
