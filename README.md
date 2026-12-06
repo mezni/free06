@@ -274,16 +274,22 @@ ticket-classifier/
 │       ├── reviewer-guide.md
 │       └── admin-guide.md
 ├── src/ticket_classifier/
-│   ├── main.py          # FastAPI entry point
-│   ├── schemas.py       # Pydantic v2 models
-│   ├── preprocess/      # PII redaction, order ID protection, language detection
-│   ├── rules.py         # Deterministic rules fast path
-│   ├── memory/          # Memory lookup with 50ms fail-open cap
-│   ├── cache.py         # Redis composite cache lookup
-│   ├── llm/             # Anthropic SDK with forced tool use
-│   ├── policy.py        # Policy layer (confidence thresholds, review rules)
-│   ├── idempotency.py   # Idempotency gate & state machine
-│   ├── tenancy.py       # Tenant-scoped query helper
+│   ├── api/
+│   │   ├── app.py                # FastAPI entry point & create_app()
+│   │   ├── admin_routes.py       # Admin routes (RBAC, policy, tenant scoping)
+│   │   ├── idempotency.py        # Idempotency manager & store
+│   │   └── ...
+│   ├── auth.py                   # OIDC/HS256 token verification
+│   ├── schemas.py                # Pydantic v2 models (SCHEMA_VERSION = "3.2.0")
+│   ├── preprocess/               # PII redaction, order ID protection, language detection
+│   ├── rules.py                  # Deterministic rules fast path
+│   ├── memory.py                 # Memory lookup with 50ms fail-open cap
+│   ├── cache.py                  # Redis composite cache lookup
+│   ├── llm/                      # Anthropic SDK with forced tool use
+│   ├── policy.py                 # Policy layer (confidence thresholds, review rules)
+│   ├── idempotency.py            # Idempotency gate & state machine
+│   ├── resilience.py             # Circuit breakers, stage budgets, fallback strategies
+│   ├── tenancy.py                # Tenant-scoped query helper
 │   └── ...
 ├── evals/
 │   ├── golden_set.jsonl
@@ -299,7 +305,7 @@ ticket-classifier/
 │       │   ├── fewshots.jsonl
 │       │   └── meta.yaml
 ├── apps/
-│   ├── user_app/        # Streamlit user interface
-│   └── admin_app/       # Streamlit admin interface
+│   ├── user_app/         # Streamlit user interface
+│   └── admin_app/        # Streamlit admin interface
 └── docker-compose.yml
 ```
